@@ -67,24 +67,65 @@ internal static class WinRtPairing
 
         string selector = BluetoothDevice.GetDeviceSelectorFromPairingState(unpair);
         Console.WriteLine(unpair ? "Looking for the paired device..." : "Scanning for the device in Bluetooth pairing mode...");
-        DeviceInformationCollection found = await DeviceInformation.FindAllAsync(selector);
-
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         var matches = new List<(DeviceInformation Device, string? Address)>();
-        foreach (DeviceInformation device in found)
+
+        // Fast path (pair by address only): connect to the known address directly
+        // instead of waiting for a full inquiry scan (~30 s). If it fails or
+        // times out, fall through to the proven snapshot/watcher flow below.
+        if (pair && !string.IsNullOrWhiteSpace(address))
         {
-            if (device.Pairing.IsPaired != unpair)
-                continue;
-
-            string? deviceAddress = await GetBluetoothAddressAsync(device);
-            bool addressMatches = !string.IsNullOrWhiteSpace(address) &&
-                                  NormalizeAddress(deviceAddress) == NormalizeAddress(address);
-            bool nameMatches = !string.IsNullOrWhiteSpace(name) &&
-                               string.Equals(device.Name, name, StringComparison.OrdinalIgnoreCase);
-
-            if ((!string.IsNullOrWhiteSpace(address) && addressMatches) ||
-                (!string.IsNullOrWhiteSpace(name) && nameMatches))
+            try
             {
-                matches.Add((device, deviceAddress));
+                string fastNorm = NormalizeAddress(address);
+                if (fastNorm.Length == 12 && ulong.TryParse(fastNorm,
+                        System.Globalization.NumberStyles.HexNumber,
+                        System.Globalization.CultureInfo.InvariantCulture, out ulong fastAddr))
+                {
+                    Console.WriteLine("Trying direct lookup by Bluetooth address (no scan)...");
+                    var fastTask = BluetoothDevice.FromBluetoothAddressAsync(fastAddr).AsTask();
+                    if (await Task.WhenAny(fastTask, Task.Delay(TimeSpan.FromSeconds(8))) == fastTask)
+                    {
+                        BluetoothDevice? fastDevice = await fastTask;
+                        if (fastDevice is not null && !fastDevice.DeviceInformation.Pairing.IsPaired)
+                        {
+                            matches.Add((fastDevice.DeviceInformation, fastNorm));
+                            Console.WriteLine($"[{clock.Elapsed.TotalSeconds:F1}s] Direct lookup succeeded.");
+                        }
+                        else
+                            Console.WriteLine($"[{clock.Elapsed.TotalSeconds:F1}s] Direct lookup returned no usable device; falling back to scan.");
+                    }
+                    else
+                        Console.WriteLine($"[{clock.Elapsed.TotalSeconds:F1}s] Direct lookup timed out; falling back to scan.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[{clock.Elapsed.TotalSeconds:F1}s] Direct lookup failed ({ex.GetType().Name}: {ex.Message}); falling back to scan.");
+            }
+        }
+
+        if (matches.Count == 0)
+        {
+            DeviceInformationCollection found = await DeviceInformation.FindAllAsync(selector);
+            Console.WriteLine($"[{clock.Elapsed.TotalSeconds:F1}s] Initial snapshot returned ({found.Count} devices).");
+
+            foreach (DeviceInformation device in found)
+            {
+                if (device.Pairing.IsPaired != unpair)
+                    continue;
+
+                string? deviceAddress = await GetBluetoothAddressAsync(device);
+                bool addressMatches = !string.IsNullOrWhiteSpace(address) &&
+                                      NormalizeAddress(deviceAddress) == NormalizeAddress(address);
+                bool nameMatches = !string.IsNullOrWhiteSpace(name) &&
+                                   string.Equals(device.Name, name, StringComparison.OrdinalIgnoreCase);
+
+                if ((!string.IsNullOrWhiteSpace(address) && addressMatches) ||
+                    (!string.IsNullOrWhiteSpace(name) && nameMatches))
+                {
+                    matches.Add((device, deviceAddress));
+                }
             }
         }
 
@@ -160,7 +201,7 @@ internal static class WinRtPairing
         customPairing.PairingRequested += handler;
         try
         {
-            Console.WriteLine("Calling Custom.PairAsync(ConfirmOnly, None)...");
+            Console.WriteLine($"[{clock.Elapsed.TotalSeconds:F1}s] Calling Custom.PairAsync(ConfirmOnly, None)...");
             DevicePairingResult pairResult;
             try
             {
@@ -177,7 +218,7 @@ internal static class WinRtPairing
                 throw new InvalidOperationException("Windows threw during the custom pairing call; see diagnostics above.", ex);
             }
 
-            Console.WriteLine($"PairAsync returned: Status={pairResult.Status}");
+            Console.WriteLine($"[{clock.Elapsed.TotalSeconds:F1}s] PairAsync returned: Status={pairResult.Status}");
             Console.WriteLine($"PairAsync returned: ProtectionLevelUsed={pairResult.ProtectionLevelUsed}");
             if (pairResult.Status != DevicePairingResultStatus.Paired &&
                 pairResult.Status != DevicePairingResultStatus.AlreadyPaired)

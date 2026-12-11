@@ -9,7 +9,8 @@
 - Pair or unpair a device with a single command
 - Select a device by Bluetooth address (`-b`) or exact device name (`-n`)
 - Accepts `-b VALUE`, `-bVALUE` and `-b=VALUE` (same for `-n`)
-- Discovery watcher: if the device isn't in the initial scan, waits up to 15 seconds for it to appear
+- Fast pairing by address: connects straight to the address with no Bluetooth scan (about 2 s in testing)
+- Fallback scan: if the direct lookup fails, scans for the device and runs a discovery watcher for up to 15 seconds
 - Uses the Windows pairing flow (`ConfirmOnly`, no PIN) and answers the confirmation request automatically
 - Direct, address-based unpairing that works even when Windows doesn't list the device
 - Refuses to act without an explicit target, so it never touches "all devices"
@@ -62,7 +63,7 @@ btjoin {-p | -u} {-b <address> | -n <name>}
 | `-p` | Pair a discoverable device |
 | `-u` | Unpair a device |
 | `-b` | Bluetooth address, e.g. `AA:BB:CC:DD:EE:FF` (separators optional) |
-| `-n` | Exact Windows device name, e.g. `"Wireless Headphones"` |
+| `-n` | Exact Windows device name, e.g. `"Wireless Headphones"`. Pairing by name is slow; see [Limitations](#limitations) |
 | `-h`, `--help` | Show help |
 
 Exactly one of `-p` / `-u` and one of `-b` / `-n` is required.
@@ -127,7 +128,9 @@ if ($LASTEXITCODE -eq 0) { "Unpaired" } else { "Failed" }
 btjoin.exe -p -b "AA:BB:CC:DD:EE:FF"
 ```
 
-> Prefer `-b` for unpairing. Address-based unpair calls Windows directly and works even when Windows doesn't list the device. Unpairing by name relies on Windows listing the device first.
+> Prefer `-b` for pairing and unpairing. In testing, pairing by address took about 2 seconds and pairing by name about 30. See [Limitations](#limitations).
+>
+> Address-based unpair calls Windows directly and works even when Windows doesn't list the device. Unpairing by name relies on Windows listing the device first.
 
 ### Finding the address
 
@@ -156,13 +159,21 @@ Put the device into its Bluetooth pairing or discovery mode according to its man
 
 **Pairing** uses the Windows Runtime pairing API, the same mechanism behind Windows Settings:
 
-1. Scans the unpaired Bluetooth device list for a match on normalized address (or exact name).
-2. If nothing matches, runs a `DeviceWatcher` for up to 15 seconds so a device that starts advertising a moment later is still found.
-3. Calls `DeviceInformationCustomPairing.PairAsync` with `ConfirmOnly` and protection level `None`, and accepts the confirmation request.
+1. With `-b`, looks the device up directly by its Bluetooth address (`BluetoothDevice.FromBluetoothAddressAsync`, 8 second limit). This needs no scan.
+2. If the direct lookup fails or times out, or when `-n` is used, scans the unpaired Bluetooth device list for a match on normalized address (or exact name). Windows runs a full inquiry for this scan, which takes about 30 seconds.
+3. If the scan finds nothing, runs a `DeviceWatcher` for up to 15 seconds so a device that starts advertising a moment later is still found.
+4. Calls `DeviceInformationCustomPairing.PairAsync` with `ConfirmOnly` and protection level `None`, and accepts the confirmation request.
 
 `CanPair = false` is treated as advisory. Some devices report it even while they are discoverable and can be paired from Settings, so BtJoin still attempts the pairing.
 
 **Unpairing** by address calls `BluetoothRemoveDevice()` directly with the address you supply. Devices paired through the custom WinRT flow are not always returned by WinRT paired-device enumeration, so the direct call is used first and is the more reliable path.
+
+## Limitations
+
+- **Pairing by name (`-n`) is slow, about 30 seconds in testing.** Windows only lists unpaired devices after a full Bluetooth inquiry scan, and BtJoin has to wait for it to finish before it can match a name. Pairing by address (`-b`) skips the scan and took about 2 seconds. Use `-b` whenever you know the address.
+- **The direct address lookup needs the device to be reachable.** It must be in pairing mode and in range when you run the command. If the lookup fails or doesn't answer within 8 seconds, BtJoin falls back to the scan, which takes about 30 seconds.
+- **Name matching is exact** (case-insensitive), and the device must already appear under that name in Windows' device list.
+- Pairing uses the confirmation-only (`ConfirmOnly`) flow and cannot supply a PIN. Devices that need a PIN or passkey are not supported.
 
 ## Troubleshooting
 
@@ -171,6 +182,7 @@ Put the device into its Bluetooth pairing or discovery mode according to its man
 | `The application to execute does not exist: 'btjoin.dll'` | You're running a non-published exe. Use `publish\btjoin.exe` from `build.ps1`. |
 | `No unpaired, discoverable Bluetooth device matched ...` | Put the device in pairing mode, keep it close, and make sure it isn't already paired. |
 | `CanPair=False` is printed | Normal for some devices. BtJoin continues anyway. |
+| Pairing takes about 30 seconds | You are pairing by name (`-n`), or the direct lookup fell back to the scan. Use `-b` with the device's address and check the output for a `Direct lookup` line. |
 | `A PIN argument is not supported` | Use `-p` on its own, with no value attached. |
 | Unpair reports a Windows error code | Check the address, and try an elevated terminal. |
 
@@ -192,7 +204,7 @@ BtJoin/
 
 ## Tested with
 
-- Windows 11. Compatibility depends on the device's support for the Windows confirmation-based pairing flow. Reports and testing feedback are welcome.
+- Windows 11, with a Nintendo Joy-Con (R) paired by address. Compatibility depends on the device's support for the Windows confirmation-based pairing flow. Reports and testing feedback are welcome.
 
 ## License
 
