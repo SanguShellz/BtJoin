@@ -206,6 +206,10 @@ BtJoin/
 
 - Windows 11, with a Nintendo Joy-Con (R) paired by address. Compatibility depends on the device's support for the Windows confirmation-based pairing flow. Reports and testing feedback are welcome.
 
+## AI Disclosure
+
+This project was created with the assistance of AI.
+
 ## License
 
 [MIT](LICENSE)
